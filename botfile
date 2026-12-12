@@ -1,0 +1,177 @@
+//@version=5
+indicator("Falcon XAUUSD BUY/SELL Suggestion + SMC + RSI50", overlay=true, max_boxes_count=50, max_lines_count=50, max_labels_count=50)
+
+// ==========================================
+// 1. INPUTS
+// ==========================================
+grp_ind = "Trend & Momentum Filters"
+rsiLen = input.int(14, "RSI Length", minval=1, group=grp_ind)
+rsiMid = input.float(50.0, "RSI Equilibrium Midline", group=grp_ind)
+smmaLen = input.int(5, "Fast SMMA Length", minval=1, group=grp_ind)
+wmaLen = input.int(144, "Trend WMA Length", minval=1, group=grp_ind)
+
+grp_smc = "SMC / BOS / FVG / Fib OTE"
+pivLeft = input.int(5, "Pivot Left Bars", minval=1, group=grp_smc)
+pivRight = input.int(5, "Pivot Right Bars", minval=1, group=grp_smc)
+fibLookback = input.int(30, "Fib Swing Lookback Bars", minval=5, group=grp_smc)
+showFibOTE = input.bool(true, "Show Fib 0.50 & OTE Zones", group=grp_smc)
+showFVGs = input.bool(true, "Show 3-Bar FVGs", group=grp_smc)
+
+grp_kz = "ICT Kill Zones (UTC)"
+useKZFilter = input.bool(false, "Require London/NY Kill Zone for Active Signal", group=grp_kz)
+
+grp_ui = "Suggestion Box & Webhook"
+showPanel = input.bool(true, "Show BUY/SELL Suggestion Table", group=grp_ui)
+webhookSecret = input.string("CHANGE_ME_SECRET", "Webhook Secret", group=grp_ui)
+
+// ==========================================
+// 2. INDICATORS & STRUCTURE
+// ==========================================
+rsiVal = ta.rsi(close, rsiLen)
+smma5 = ta.rma(close, smmaLen)
+wma144 = ta.wma(close, wmaLen)
+
+pivHigh = ta.pivothigh(high, pivLeft, pivRight)
+pivLow = ta.pivotlow(low, pivLeft, pivRight)
+
+var float lastSwingHigh = na
+var float lastSwingLow = na
+var int lastHighBar = na
+var int lastLowBar = na
+
+if not na(pivHigh)
+    lastSwingHigh := pivHigh
+    lastHighBar := bar_index - pivRight
+
+if not na(pivLow)
+    lastSwingLow := pivLow
+    lastLowBar := bar_index - pivRight
+
+hrUTC = hour(time, "UTC")
+inLondonKZ = hrUTC >= 7 and hrUTC < 10
+inNYKZ = hrUTC >= 12 and hrUTC < 15
+inKillZone = not useKZFilter or inLondonKZ or inNYKZ
+
+// ==========================================
+// 3. FIBONACCI EQUILIBRIUM & OTE ZONES
+// ==========================================
+rangeHigh = ta.highest(high, fibLookback)
+rangeLow = ta.lowest(low, fibLookback)
+rangeSpan = math.max(rangeHigh - rangeLow, syminfo.mintick)
+
+fibEq50 = rangeLow + rangeSpan * 0.50
+bullOTE_Top = rangeLow + rangeSpan * 0.382
+bullOTE_Bot = rangeLow + rangeSpan * 0.295
+bearOTE_Bot = rangeLow + rangeSpan * 0.618
+bearOTE_Top = rangeLow + rangeSpan * 0.705
+
+var box eqBox = na
+var box bullBox = na
+var box bearBox = na
+
+if showFibOTE and barstate.islast
+    box.delete(eqBox)
+    box.delete(bullBox)
+    box.delete(bearBox)
+    eqBox := box.new(bar_index - fibLookback, fibEq50 * 1.0002, bar_index + 5, fibEq50 * 0.9998, bgcolor=color.new(color.gray, 65), border_color=color.gray)
+    bullBox := box.new(bar_index - fibLookback, bullOTE_Top, bar_index + 5, bullOTE_Bot, bgcolor=color.new(color.teal, 82), border_color=color.new(color.teal, 35))
+    bearBox := box.new(bar_index - fibLookback, bearOTE_Top, bar_index + 5, bearOTE_Bot, bgcolor=color.new(color.maroon, 82), border_color=color.new(color.maroon, 35))
+
+// ==========================================
+// 4. FAIR VALUE GAPS (FVG) & BOS / RTO
+// ==========================================
+bullFVG_Now = low > high[2] and close[1] > open[1]
+bearFVG_Now = high < low[2] and close[1] < open[1]
+
+if showFVGs and barstate.isconfirmed
+    if bullFVG_Now
+        box.new(bar_index - 2, low, bar_index + 8, high[2], bgcolor=color.new(color.green, 86), border_color=color.new(color.green, 55))
+    if bearFVG_Now
+        box.new(bar_index - 2, low[2], bar_index + 8, high, bgcolor=color.new(color.red, 86), border_color=color.new(color.red, 55))
+
+bullBOS = not na(lastSwingHigh) and ta.crossover(close, lastSwingHigh) and rsiVal >= rsiMid
+bullRTO = not na(lastSwingHigh) and close > lastSwingHigh * 0.999 and low <= lastSwingHigh * 1.0015 and rsiVal >= rsiMid and close >= smma5
+
+bearBOS = not na(lastSwingLow) and ta.crossunder(close, lastSwingLow) and rsiVal <= rsiMid
+bearRTO = not na(lastSwingLow) and close < lastSwingLow * 1.001 and high >= lastSwingLow * 0.9985 and rsiVal <= rsiMid and close <= smma5
+
+// ==========================================
+// 5. BUY / SELL SUGGESTION SCORING ENGINE
+// ==========================================
+int buyScore = 0
+int sellScore = 0
+
+if rsiVal > rsiMid
+    buyScore += 1
+else if rsiVal < rsiMid
+    sellScore += 1
+
+if close > smma5
+    buyScore += 1
+else if close < smma5
+    sellScore += 1
+
+if close > wma144
+    buyScore += 1
+else if close < wma144
+    sellScore += 1
+
+if close <= fibEq50
+    buyScore += 1
+else if close >= fibEq50
+    sellScore += 1
+
+if bullBOS or bullRTO or bullFVG_Now
+    buyScore += 1
+if bearBOS or bearRTO or bearFVG_Now
+    sellScore += 1
+
+string suggestion = buyScore >= 3 and buyScore > sellScore ? "BUY" : sellScore >= 3 and sellScore > buyScore ? "SELL" : "WAIT"
+
+bool activeBuySignal = suggestion == "BUY" and inKillZone and barstate.isconfirmed
+bool activeSellSignal = suggestion == "SELL" and inKillZone and barstate.isconfirmed
+
+if bullBOS and barstate.isconfirmed
+    line.new(lastHighBar, lastSwingHigh, bar_index, lastSwingHigh, color=color.lime, style=line.style_dashed, width=1)
+    label.new(bar_index, low, "BOS+ (BUY)", style=label.style_label_up, color=color.lime, textcolor=color.black, size=size.tiny)
+
+if bearBOS and barstate.isconfirmed
+    line.new(lastLowBar, lastSwingLow, bar_index, lastSwingLow, color=color.red, style=line.style_dashed, width=1)
+    label.new(bar_index, high, "BOS- (SELL)", style=label.style_label_down, color=color.red, textcolor=color.white, size=size.tiny)
+
+plotshape(activeBuySignal, title="BUY Suggestion Signal", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.small)
+plotshape(activeSellSignal, title="SELL Suggestion Signal", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.small)
+
+// ==========================================
+// 6. ON-CHART SUGGESTION TABLE & WEBHOOK ALERTS
+// ==========================================
+plot(smma5, "SMMA 5", color=color.orange, linewidth=2)
+plot(wma144, "WMA 144", color=color.blue, linewidth=2)
+
+var table sugTable = table.new(position.top_right, 2, 5, bgcolor=color.new(color.black, 20), border_width=1)
+if showPanel and barstate.islast
+    color sugBg = suggestion == "BUY" ? color.new(color.green, 25) : suggestion == "SELL" ? color.new(color.red, 25) : color.new(color.gray, 35)
+    string kzText = inLondonKZ ? "London KZ" : inNYKZ ? "NY KZ" : "Off-KZ"
+
+    table.cell(sugTable, 0, 0, "SUGGESTION", text_color=color.white, bgcolor=color.new(color.gray, 50))
+    table.cell(sugTable, 1, 0, suggestion, text_color=color.white, bgcolor=sugBg)
+
+    table.cell(sugTable, 0, 1, "BUY / SELL Score", text_color=color.silver)
+    table.cell(sugTable, 1, 1, str.tostring(buyScore) + "/5 vs " + str.tostring(sellScore) + "/5", text_color=color.white)
+
+    table.cell(sugTable, 0, 2, "RSI (14)", text_color=color.silver)
+    table.cell(sugTable, 1, 2, str.tostring(rsiVal, "#.##") + (rsiVal >= 50 ? " (>50)" : " (<50)"), text_color=rsiVal >= 50 ? color.lime : color.red)
+
+    table.cell(sugTable, 0, 3, "Fib 0.50 Eq", text_color=color.silver)
+    table.cell(sugTable, 1, 3, str.tostring(fibEq50, format.mintick), text_color=color.white)
+
+    table.cell(sugTable, 0, 4, "ICT Session", text_color=color.silver)
+    table.cell(sugTable, 1, 4, kzText, text_color=inKillZone ? color.aqua : color.silver)
+
+if activeBuySignal
+    payloadBuy = '{"secret":"' + webhookSecret + '","symbol":"' + syminfo.ticker + '","suggestion":"BUY","side":"BUY","score":"' + str.tostring(buyScore) + '/5","price":' + str.tostring(close) + ',"rsi":' + str.tostring(rsiVal) + ',"tf":"' + timeframe.period + '"}'
+    alert(payloadBuy, alert.freq_once_per_bar_close)
+
+if activeSellSignal
+    payloadSell = '{"secret":"' + webhookSecret + '","symbol":"' + syminfo.ticker + '","suggestion":"SELL","side":"SELL","score":"' + str.tostring(sellScore) + '/5","price":' + str.tostring(close) + ',"rsi":' + str.tostring(rsiVal) + ',"tf":"' + timeframe.period + '"}'
+    alert(payloadSell, alert.freq_once_per_bar_close)
